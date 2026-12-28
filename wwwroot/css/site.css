@@ -1,22 +1,29 @@
-html {
-  font-size: 14px;
+body { background: #f5f7fa; color: #182437; }
+.container { max-width: 1000px; }
+.brand { color: #1749ab; font-size: 20px; }
+h1 { font-size: 28px; font-weight: 600; }
+.auth {
+    max-width: 400px;
+    margin: 5vh auto;
+    padding: 28px;
+    background: white;
+    border: 1px solid #dbe1ea;
+    border-radius: 8px;
 }
-
-@media (min-width: 768px) {
-  html {
-    font-size: 16px;
-  }
-}
-
-.btn:focus, .btn:active:focus, .btn-link.nav-link:focus, .form-control:focus, .form-check-input:focus {
-  box-shadow: 0 0 0 0.1rem white, 0 0 0 0.25rem #258cfb;
-}
-
-html {
-  position: relative;
-  min-height: 100%;
-}
-
-body {
-  margin-bottom: 60px;
+.auth label { margin: 14px 0 6px; font-weight: 500; }
+.auth input, .auth button { min-height: 42px; }
+.table th, .table td { white-space: nowrap; padding: 14px; }
+.table th { font-size: 14px; }
+.form-check-input { cursor: pointer; margin: 0; vertical-align: middle; }
+.Active { color: #137048; }
+.Blocked { color: #b32632; }
+.Unverified { color: #866000; }
+svg {
+    width: 19px;
+    height: 19px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
 }
