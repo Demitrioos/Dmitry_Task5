@@ -25,4 +25,8 @@ app.MapControllerRoute(
     name: "default",
     pattern: "{controller=Home}/{action=Index}/{id?}");
 
-app.Run();
+string? port = Environment.GetEnvironmentVariable("PORT");
+if (port != null)
+    app.Run($"http://0.0.0.0:{port}");
+else
+    app.Run();
