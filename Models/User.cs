@@ -9,6 +9,10 @@ public class User
     public bool IsBlocked { get; set; }
     public bool IsConfirmed { get; set; }
     public DateTime? LastLogin { get; set; }
-
     public string Status => IsBlocked ? "Blocked" : IsConfirmed ? "Active" : "Unverified";
+
+    public string? VerificationCodeHash { get; set; }
+    public DateTime? VerificationExpires { get; set; }
+    public int VerificationAttempts { get; set; }
+    public DateTime? LastVerificationSent { get; set; }
 }
