@@ -1,10 +1,10 @@
 using System.Diagnostics;
-using System.Text.Json;
 using Dmitry_Task5.Models;
 using Dmitry_Task5.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Npgsql;
 
 namespace Dmitry_Task5.Controllers;
 
@@ -12,6 +12,8 @@ namespace Dmitry_Task5.Controllers;
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public class HomeController : Controller
 {
+    // Старые демосессии хранили идентификатор под ключом "userId".
+    private const string SessionKey = "accountId";
     private readonly PasswordHasher<User> hasher = new();
     private readonly AppDbContext db;
 
@@ -20,51 +22,16 @@ public class HomeController : Controller
         this.db = db;
     }
 
-    // Временные данные изолированы по браузерам. Позже заменим эти методы на работу с БД.
-    private List<User> LoadUsers()
-    {
-        string? json = HttpContext.Session.GetString("users");
-        if (json != null)
-            return JsonSerializer.Deserialize<List<User>>(json)!;
-
-        var users = new List<User>
-        {
-            new() { Id = 1, Name = "Alex Morgan", Email = "demo@example.com", IsConfirmed = true },
-            new() { Id = 2, Name = "Eva Kim", Email = "eva@example.com" },
-            new() { Id = 3, Name = "Max Lee", Email = "max@example.com", IsBlocked = true }
-        };
-        foreach (var user in users)
-            user.PasswordHash = hasher.HashPassword(user, "demo");
-
-        SaveUsers(users);
-        return users;
-    }
-
-    private void SaveUsers(List<User> users)
-    {
-        HttpContext.Session.SetString("users", JsonSerializer.Serialize(users));
-    }
-
     [HttpGet("/")]
     [HttpGet("/login")]
-    //public IActionResult Login() => View();
-    public async Task<IActionResult> Login()
-    {
-        long userCount = await db.Database
-            .SqlQueryRaw<long>(
-                "SELECT COUNT(*) AS \"Value\" FROM task_users")
-            .SingleAsync();
-
-        ViewBag.UserCount = userCount;
-
-        return View();
-    }
+    public IActionResult Login() => View();
 
     [HttpPost("/login")]
-    public IActionResult Login(string? email, string? password)
+    public async Task<IActionResult> Login(string? email, string? password)
     {
-        var users = LoadUsers();
-        var user = users.Find(u => u.Email.Equals(email?.Trim(), StringComparison.OrdinalIgnoreCase));
+        string address = (email ?? "").Trim().ToLowerInvariant();
+        var user = await db.Users.FirstOrDefaultAsync(u =>
+            EF.Property<string>(u, "NormalizedEmail") == address);
 
         if (user == null || string.IsNullOrEmpty(password) ||
             hasher.VerifyHashedPassword(user, user.PasswordHash, password) == PasswordVerificationResult.Failed)
@@ -72,6 +39,7 @@ public class HomeController : Controller
             ViewBag.Error = "Incorrect email or password.";
             return View();
         }
+
         if (user.IsBlocked)
         {
             ViewBag.Error = "Your account is blocked.";
@@ -79,8 +47,10 @@ public class HomeController : Controller
         }
 
         user.LastLogin = DateTime.UtcNow;
-        SaveUsers(users);
-        HttpContext.Session.SetInt32("userId", user.Id);
+        await db.SaveChangesAsync();
+
+        HttpContext.Session.Clear();
+        HttpContext.Session.SetInt32(SessionKey, user.Id);
         return Redirect("/users");
     }
 
@@ -88,97 +58,119 @@ public class HomeController : Controller
     public IActionResult Register() => View();
 
     [HttpPost("/register")]
-    public IActionResult Register(string? name, string? email, string? password)
+    public async Task<IActionResult> Register(string name, string email, string password)
     {
-        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(email) ||
-            !new System.ComponentModel.DataAnnotations.EmailAddressAttribute().IsValid(email.Trim()) ||
+        if (string.IsNullOrWhiteSpace(name) ||
+            string.IsNullOrWhiteSpace(email) ||
             string.IsNullOrEmpty(password))
         {
-            ViewBag.Error = "Enter your name, a valid email and a password.";
+            ViewBag.Error = "Please fill in all fields.";
             return View();
         }
 
-        var users = LoadUsers();
-        // Только для макета. В финальной версии уникальность гарантирует индекс БД.
-        if (users.Any(u => u.Email.Equals(email.Trim(), StringComparison.OrdinalIgnoreCase)))
+        var user = new User { Name = name.Trim(), Email = email.Trim() };
+        user.PasswordHash = hasher.HashPassword(user, password);
+        db.Users.Add(user);
+
+        try
+        {
+            await db.SaveChangesAsync();
+        }
+        catch (DbUpdateException ex) when (
+            ex.InnerException is PostgresException error &&
+            error.SqlState == PostgresErrorCodes.UniqueViolation &&
+            error.ConstraintName is "users_email_uniq" or "task_users_email_uniq")
         {
             ViewBag.Error = "This email is already registered.";
             return View();
         }
 
-        var user = new User
-        {
-            Id = users.Count == 0 ? 1 : users.Max(u => u.Id) + 1,
-            Name = name.Trim(),
-            Email = email.Trim()
-        };
-        user.PasswordHash = hasher.HashPassword(user, password);
-        users.Add(user);
-        SaveUsers(users);
-        TempData["Message"] = "Account created. Sign in to confirm your email.";
+        TempData["Message"] = "Registration successful.";
         return Redirect("/login");
     }
 
-    private User? CurrentUser(List<User> users)
+    // Каждый защищённый запрос заново проверяет пользователя в PostgreSQL.
+    private async Task<User?> CurrentUser()
     {
-        var user = users.Find(u => u.Id == HttpContext.Session.GetInt32("userId"));
+        int? id = HttpContext.Session.GetInt32(SessionKey);
+        if (id == null)
+        {
+            TempData["Message"] = "Sign in to manage users.";
+            return null;
+        }
+
+        var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == id);
         if (user != null && !user.IsBlocked)
             return user;
 
-        HttpContext.Session.Remove("userId");
-        TempData["Message"] = "Sign in to manage users.";
+        HttpContext.Session.Clear();
+        TempData["Message"] = user == null ? "Your account was deleted." : "Your account was blocked.";
         return null;
     }
 
     [HttpGet("/users")]
-    public IActionResult Users()
+    public async Task<IActionResult> Users()
     {
-        var users = LoadUsers();
-        var current = CurrentUser(users);
+        var current = await CurrentUser();
         if (current == null)
             return Redirect("/login");
 
         ViewBag.Current = current;
-        return View(users.OrderByDescending(u => u.LastLogin).ThenBy(u => u.Name).ToList());
+        var users = await db.Users.AsNoTracking()
+            .OrderByDescending(u => u.LastLogin.HasValue)
+            .ThenByDescending(u => u.LastLogin)
+            .ThenBy(u => u.Name)
+            .ThenBy(u => u.Id)
+            .ToListAsync();
+
+        return View(users);
     }
 
     [HttpPost("/confirm")]
-    public IActionResult Confirm()
+    public async Task<IActionResult> Confirm()
     {
-        var users = LoadUsers();
-        var current = CurrentUser(users);
+        var current = await CurrentUser();
         if (current == null)
             return Redirect("/login");
 
-        current.IsConfirmed = true;
-        SaveUsers(users);
+        await db.Users.Where(u => u.Id == current.Id)
+            .ExecuteUpdateAsync(fields => fields.SetProperty(u => u.IsConfirmed, true));
         TempData["Message"] = "Email confirmed.";
         return Redirect("/users");
     }
 
     [HttpPost("/users")]
-    public IActionResult Update(string operation, int[] ids)
+    public async Task<IActionResult> Update(string operation, int[] ids)
     {
-        var users = LoadUsers();
-        var current = CurrentUser(users);
+        var current = await CurrentUser();
         if (current == null)
             return Redirect("/login");
 
-        var selected = users.Where(u => ids.Contains(u.Id)).ToList();
+        if (operation != "unverified" && ids.Length == 0)
+        {
+            TempData["Message"] = "Select at least one user.";
+            return Redirect("/users");
+        }
+
+        // Запрос выполнится только внутри выбранной ветки switch.
+        var selected = db.Users.Where(u => ids.Contains(u.Id));
+        int count;
         switch (operation)
         {
             case "block":
             case "unblock":
-                foreach (var user in selected)
-                    user.IsBlocked = operation == "block";
-                TempData["Message"] = operation == "block" ? "Users blocked." : "Users unblocked.";
+                bool block = operation == "block";
+                count = await selected.Where(u => u.IsBlocked != block)
+                    .ExecuteUpdateAsync(fields => fields.SetProperty(u => u.IsBlocked, block));
+                TempData["Message"] = block ? $"Users blocked: {count}." : $"Users unblocked: {count}.";
                 break;
             case "delete":
-                users.RemoveAll(u => ids.Contains(u.Id));
-                TempData["Message"] = "Selected users deleted.";
+                count = await selected.ExecuteDeleteAsync();
+                TempData["Message"] = $"Users deleted: {count}.";
                 break;
             case "unverified":
-                int count = users.RemoveAll(u => !u.IsConfirmed);
+                // Эта кнопка действует на все аккаунты с неподтверждённой почтой.
+                count = await db.Users.Where(u => !u.IsConfirmed).ExecuteDeleteAsync();
                 TempData["Message"] = $"Unverified accounts deleted: {count}.";
                 break;
             default:
@@ -186,20 +178,19 @@ public class HomeController : Controller
                 return Redirect("/users");
         }
 
-        SaveUsers(users);
-        if (current.IsBlocked || !users.Contains(current))
-        {
-            HttpContext.Session.Remove("userId");
-            TempData["Message"] = current.IsBlocked ? "Your account was blocked." : "Your account was deleted.";
+        // В выборку мог попасть и сам пользователь.
+        if (await CurrentUser() == null)
             return Redirect("/login");
-        }
+
         return Redirect("/users");
     }
 
     [HttpPost("/logout")]
-    public IActionResult Logout()
+    public async Task<IActionResult> Logout()
     {
-        HttpContext.Session.Remove("userId");
+        if (await CurrentUser() != null)
+            TempData["Message"] = "You signed out.";
+        HttpContext.Session.Clear();
         return Redirect("/login");
     }
 
