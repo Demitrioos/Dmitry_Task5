@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Dmitry_Task5.Models;
+using Dmitry_Task5.Data;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 
@@ -11,6 +13,12 @@ namespace Dmitry_Task5.Controllers;
 public class HomeController : Controller
 {
     private readonly PasswordHasher<User> hasher = new();
+    private readonly AppDbContext db;
+
+    public HomeController(AppDbContext db)
+    {
+        this.db = db;
+    }
 
     // Временные данные изолированы по браузерам. Позже заменим эти методы на работу с БД.
     private List<User> LoadUsers()
@@ -39,7 +47,18 @@ public class HomeController : Controller
 
     [HttpGet("/")]
     [HttpGet("/login")]
-    public IActionResult Login() => View();
+    //public IActionResult Login() => View();
+    public async Task<IActionResult> Login()
+    {
+        long userCount = await db.Database
+            .SqlQueryRaw<long>(
+                "SELECT COUNT(*) AS \"Value\" FROM task_users")
+            .SingleAsync();
+
+        ViewBag.UserCount = userCount;
+
+        return View();
+    }
 
     [HttpPost("/login")]
     public IActionResult Login(string? email, string? password)
